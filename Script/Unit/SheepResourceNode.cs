@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 public class SheepResourceNode : MonoBehaviour
@@ -16,6 +17,7 @@ public class SheepResourceNode : MonoBehaviour
     private float m_CurrentHealth;
     private bool m_IsAlive = true;
     private bool m_IsBeingGathered;
+    private readonly HashSet<WorkerUnit> m_GatheringWorkers = new();
     private bool m_IsWaitingAtWanderPoint;
     private Vector3 m_WanderTarget;
     private float m_NextWanderTime;
@@ -43,7 +45,17 @@ public class SheepResourceNode : MonoBehaviour
     // Moves the sheep between random points near the enemy spawn area when not being gathered.
     private void Update()
     {
-        if (!m_IsAlive || m_IsBeingGathered)
+        if (!m_IsAlive)
+        {
+            return;
+        }
+
+        if (m_GatheringWorkers.RemoveWhere(worker => worker == null) > 0)
+        {
+            UpdateGatheringState();
+        }
+
+        if (m_IsBeingGathered)
         {
             return;
         }
@@ -72,10 +84,36 @@ public class SheepResourceNode : MonoBehaviour
     }
 
     // Pauses or resumes wandering while a worker is harvesting this sheep.
-    public void SetBeingGathered(bool isBeingGathered)
+    public void SetBeingGathered(WorkerUnit worker, bool isBeingGathered)
     {
+        if (worker == null)
+        {
+            Debug.LogError("A WorkerUnit is required to update Sheep gathering state.", this);
+            return;
+        }
+
+        if (isBeingGathered)
+        {
+            m_GatheringWorkers.Add(worker);
+        }
+        else
+        {
+            m_GatheringWorkers.Remove(worker);
+        }
+
+        UpdateGatheringState();
+    }
+
+    private void UpdateGatheringState()
+    {
+        bool isBeingGathered = m_GatheringWorkers.Count > 0;
+        if (m_IsBeingGathered == isBeingGathered)
+        {
+            return;
+        }
+
         m_IsBeingGathered = isBeingGathered;
-        if (!isBeingGathered)
+        if (!m_IsBeingGathered)
         {
             ChooseWanderTarget();
             m_IsWaitingAtWanderPoint = false;

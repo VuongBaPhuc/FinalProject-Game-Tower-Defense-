@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -6,8 +7,14 @@ public class ActionBar : MonoBehaviour
     // Container holding the buttons that represent possible unit actions.
     [SerializeField] private Transform m_ActionContainer;
 
-    // Configures buttons to match the selected unit and hides unavailable actions.
+    // Configures buttons for one selected unit.
     public void Show(Unit unit)
+    {
+        Show(unit == null ? null : new[] { unit });
+    }
+
+    // Shows only actions shared by every selected unit.
+    public void Show(IReadOnlyList<Unit> units)
     {
         if (m_ActionContainer == null)
         {
@@ -22,11 +29,29 @@ public class ActionBar : MonoBehaviour
             return;
         }
 
-        m_ActionContainer.gameObject.SetActive(unit != null && unit.Actions.Count > 0);
-        if (unit != null && unit.Actions.Count > buttons.Length)
+        var sharedActions = new List<UnitActionSO>();
+        if (units != null && units.Count > 0 && units[0] != null)
+        {
+            foreach (UnitActionSO action in units[0].Actions)
+            {
+                bool sharedByAll = action != null;
+                for (int i = 1; i < units.Count && sharedByAll; i++)
+                {
+                    sharedByAll = units[i] != null && ContainsAction(units[i], action);
+                }
+
+                if (sharedByAll)
+                {
+                    sharedActions.Add(action);
+                }
+            }
+        }
+
+        m_ActionContainer.gameObject.SetActive(sharedActions.Count > 0);
+        if (sharedActions.Count > buttons.Length)
         {
             Debug.LogWarning(
-                $"ActionBar has {buttons.Length} slots, but '{unit.name}' has {unit.Actions.Count} actions.",
+                $"ActionBar has {buttons.Length} slots, but the selected units share {sharedActions.Count} actions.",
                 this);
         }
 
@@ -39,8 +64,8 @@ public class ActionBar : MonoBehaviour
                 actionButton = button.gameObject.AddComponent<ActionButton>();
             }
 
-            UnitActionSO action = unit != null && i < unit.Actions.Count
-                ? unit.Actions[i]
+            UnitActionSO action = i < sharedActions.Count
+                ? sharedActions[i]
                 : null;
             if (action == null)
             {
@@ -48,8 +73,21 @@ public class ActionBar : MonoBehaviour
                 continue;
             }
 
-            actionButton.Initialize(action, unit);
+            actionButton.Initialize(action, units);
         }
+    }
+
+    private static bool ContainsAction(Unit unit, UnitActionSO action)
+    {
+        foreach (UnitActionSO candidate in unit.Actions)
+        {
+            if (candidate == action)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Refreshes resource-based enabled states while this action bar is visible.

@@ -36,6 +36,9 @@ public abstract class Unit : MonoBehaviour
     public virtual bool CanMove => m_AiPawn != null;
 
     protected Animator m_Animator;
+    private SpriteRenderer m_SelectionRenderer;
+    private Color m_OriginalSpriteColor;
+    private bool m_IsSelected;
 
     // Initializes health and caches optional Animator and movement components.
     protected virtual void Awake()
@@ -47,11 +50,34 @@ public abstract class Unit : MonoBehaviour
             m_Animator = animator;
         }
 
+        m_SelectionRenderer = GetComponentInChildren<SpriteRenderer>();
+        if (m_SelectionRenderer != null)
+        {
+            m_OriginalSpriteColor = m_SelectionRenderer.color;
+        }
+
         if (m_AiPawn == null)
         {
             m_AiPawn = GetComponent<AIPawn>();
         }
     }
+
+    public void SetSelected(bool isSelected)
+    {
+        if (m_IsSelected == isSelected)
+        {
+            return;
+        }
+
+        m_IsSelected = isSelected;
+        if (m_SelectionRenderer != null)
+        {
+            m_SelectionRenderer.color = isSelected
+                ? Color.Lerp(m_OriginalSpriteColor, Color.cyan, 0.35f)
+                : m_OriginalSpriteColor;
+        }
+    }
+
     // Sends a movement request when this unit has an AIPawn component.
     public void MoveTo(Vector3 destination)
     {

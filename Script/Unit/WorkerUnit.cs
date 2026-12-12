@@ -131,7 +131,7 @@ public class WorkerUnit : HumanoidUnit
             return;
         }
 
-        m_FoodGatherTarget?.SetBeingGathered(false);
+        m_FoodGatherTarget?.SetBeingGathered(this, false);
         CancelAutoAttack();
         StopChopping();
         SetFoodGatherAnimation(false);
@@ -173,14 +173,14 @@ public class WorkerUnit : HumanoidUnit
             return;
         }
 
-        m_FoodGatherTarget?.SetBeingGathered(false);
+        m_FoodGatherTarget?.SetBeingGathered(this, false);
         CancelAutoAttack();
         StopChopping();
         SetFoodGatherAnimation(true);
         m_HasQueuedMove = false;
         m_GatherTarget = null;
         m_FoodGatherTarget = sheep;
-        sheep.SetBeingGathered(true);
+        sheep.SetBeingGathered(this, true);
         m_ReturnTarget = null;
         m_IsReturningToCastle = false;
         m_NextChopTime = 0f;
@@ -216,7 +216,7 @@ public class WorkerUnit : HumanoidUnit
     private void StopCurrentWork()
     {
         m_GatherTarget = null;
-        m_FoodGatherTarget?.SetBeingGathered(false);
+        m_FoodGatherTarget?.SetBeingGathered(this, false);
         m_FoodGatherTarget = null;
         m_NextChopTime = 0f;
         SetFoodGatherAnimation(false);
@@ -368,7 +368,7 @@ public class WorkerUnit : HumanoidUnit
             return;
         }
 
-        sheep.SetBeingGathered(false);
+        sheep.SetBeingGathered(this, false);
         int foodGathered = Mathf.Min(foodYield, m_CarryCapacity - m_CarriedWood - m_CarriedFood);
         m_CarriedFood += foodGathered;
         m_FoodGatherTarget = null;
@@ -379,7 +379,7 @@ public class WorkerUnit : HumanoidUnit
     // Switches to the carrying state and finds the nearest friendly castle.
     private void StartReturningToCastle()
     {
-        m_FoodGatherTarget?.SetBeingGathered(false);
+        m_FoodGatherTarget?.SetBeingGathered(this, false);
         m_FoodGatherTarget = null;
         m_NextChopTime = 0f;
         StopChopping();

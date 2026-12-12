@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Serialization;
 
@@ -52,5 +53,25 @@ public class BuildActionSO : UnitActionSO, IResourceCostAction
         }
 
         gameManager.BeginBuildPlacement(unit, this);
+    }
+
+    public override void ExecuteForSelection(IReadOnlyList<Unit> units)
+    {
+        if (units == null || units.Count == 0)
+        {
+            Debug.LogError($"Cannot execute build action '{DisplayName}' without selected units.", this);
+            return;
+        }
+
+        foreach (Unit unit in units)
+        {
+            if (unit is WorkerUnit)
+            {
+                Execute(unit);
+                return;
+            }
+        }
+
+        Debug.LogError($"No selected WorkerUnit can use build action '{DisplayName}'.", this);
     }
 }

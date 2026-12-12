@@ -1,8 +1,10 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.Serialization;
+using UnityEngine.Tilemaps;
 
 [RequireComponent(typeof(BuildingProcess))]
 // Coordinates input, unit selection, gathering commands, and building placement.
@@ -14,8 +16,10 @@ public class GameManager : SingletonManager<GameManager>
         Loss
     }
 
-    // Unit currently selected by the player.
+    // First selected unit, retained for actions that operate on one unit.
     public Unit ActiveUnit;
+    private readonly List<Unit> m_SelectedUnits = new();
+    public IReadOnlyList<Unit> SelectedUnits => m_SelectedUnits;
     // Scene references used for click feedback, actions, and construction.
     [SerializeField] private PointToClick m_PointToClickPrefab;
     [SerializeField] private ActionBar m_ActionBar;
@@ -23,8 +27,8 @@ public class GameManager : SingletonManager<GameManager>
     [Header("Goblin Waves")]
     [FormerlySerializedAs("m_EnemyPrefab")]
     [SerializeField] private GameObject m_GoblinPrefab;
-    [FormerlySerializedAs("m_EnemySpawnPosition")]
-    [SerializeField] private Vector2 m_GoblinSpawnPosition = new(0f, -16f);
+    [SerializeField] private Tilemap m_GoblinSpawnTilemap;
+    [SerializeField] private string m_GoblinSpawnTilemapName = "EnemySpawnZone";
     [SerializeField, Min(1)] private int m_GoblinsPerWave = 3;
     [SerializeField, Min(0f)] private float m_InitialGoblinSpawnDelay = 30f;
     [FormerlySerializedAs("m_EnemySpawnInterval")]
@@ -42,8 +46,10 @@ public class GameManager : SingletonManager<GameManager>
     [SerializeField, Min(1)] private int m_CheatResourceAmount = 25;
     // Input tracking state used to distinguish taps from drags.
     private Vector2 m_InitialTouchPosition;
+    private Vector2 m_SelectionEndPosition;
     private PointToClick m_CurrentPointToClick;
     private bool m_IsTrackingClick;
+    private bool m_IsBoxSelecting;
     // Builder and action retained while the player chooses a build location.
     private Unit m_BuildingUnit;
     private BuildActionSO m_PendingBuildAction;
@@ -56,6 +62,9 @@ public class GameManager : SingletonManager<GameManager>
     private bool m_IsTimeUp;
     private bool m_IsTimerPaused;
     private bool m_IsGoblinSpawningPaused;
+    private bool m_ReportedMissingSpawnTilemap;
+    private bool m_ReportedEmptySpawnTilemap;
+    private readonly List<Vector3Int> m_GoblinSpawnCells = new();
 
     // Ensures required components are available and hides the action bar at startup.
     private void Start()
@@ -72,9 +81,14 @@ public class GameManager : SingletonManager<GameManager>
             }
         }
 
+        if (GetComponent<PathfindingManager>() == null)
+        {
+            gameObject.AddComponent<PathfindingManager>();
+        }
+
         if (m_ActionBar != null)
         {
-            m_ActionBar.Show(null);
+            m_ActionBar.Show((Unit)null);
         }
 
         if (Camera.main != null && Camera.main.GetComponent<CameraController2D>() == null)
@@ -105,7 +119,7 @@ public class GameManager : SingletonManager<GameManager>
         }
     }
 
-    // Reads mouse or touch input and forwards completed taps to click handling.
+    // Reads mouse or touch input and distinguishes clicks from mouse box selection.
     void Update()
     {
         if (m_IsGameOver)
@@ -130,34 +144,72 @@ public class GameManager : SingletonManager<GameManager>
         bool pointerDown = hasTouch
             ? touch.phase == TouchPhase.Began
             : Input.GetMouseButtonDown(0);
+        bool pointerHeld = hasTouch
+            ? touch.phase == TouchPhase.Moved || touch.phase == TouchPhase.Stationary
+            : Input.GetMouseButton(0);
         bool pointerUp = hasTouch
             ? touch.phase == TouchPhase.Ended
             : Input.GetMouseButtonUp(0);
 
         if (pointerDown)
         {
+            m_IsBoxSelecting = false;
             m_IsTrackingClick =
                 !IsPointerOverUI(hasTouch ? touch.fingerId : -1) &&
                 !IsPointerOverCheatPanel(inputPosition);
             if (m_IsTrackingClick)
             {
                 m_InitialTouchPosition = inputPosition;
+                m_SelectionEndPosition = inputPosition;
+            }
+        }
+
+        if (m_IsTrackingClick && pointerHeld)
+        {
+            m_SelectionEndPosition = inputPosition;
+            if (!hasTouch &&
+                m_PendingBuildAction == null &&
+                Vector2.Distance(m_InitialTouchPosition, inputPosition) >= 10f)
+            {
+                m_IsBoxSelecting = true;
             }
         }
 
         if (pointerUp && m_IsTrackingClick)
         {
             m_IsTrackingClick = false;
-            if (Vector2.Distance(m_InitialTouchPosition, inputPosition) < 10)
+            if (m_IsBoxSelecting)
+            {
+                SelectUnitsInScreenRect(m_InitialTouchPosition, inputPosition);
+            }
+            else if (Vector2.Distance(m_InitialTouchPosition, inputPosition) < 10f)
             {
                 DetectClick(inputPosition);
             }
+
+            m_IsBoxSelecting = false;
         }
     }
 
     // Keeps affordability indicators current after resource deposits or Tower purchases.
     private void LateUpdate()
     {
+        bool selectionChanged = false;
+        for (int i = m_SelectedUnits.Count - 1; i >= 0; i--)
+        {
+            if (m_SelectedUnits[i] == null)
+            {
+                m_SelectedUnits.RemoveAt(i);
+                selectionChanged = true;
+            }
+        }
+
+        if (selectionChanged)
+        {
+            ActiveUnit = m_SelectedUnits.Count > 0 ? m_SelectedUnits[0] : null;
+            m_ActionBar?.Show(m_SelectedUnits);
+        }
+
         m_ActionBar?.RefreshActionAvailability(this);
     }
 
@@ -175,7 +227,8 @@ public class GameManager : SingletonManager<GameManager>
 
             if (!SpawnNextGoblin())
             {
-                yield break;
+                yield return WaitForGoblinSpawnDelay(m_GoblinSpawnInterval);
+                continue;
             }
 
             if (m_GoblinsSpawned < m_GoblinsPerWave)
@@ -207,11 +260,11 @@ public class GameManager : SingletonManager<GameManager>
             return false;
         }
 
-        float horizontalOffset =
-            (m_GoblinsSpawned % 2 == 0 ? -1f : 1f) *
-            Mathf.Ceil((m_GoblinsSpawned + 1) * 0.5f) *
-            1.25f;
-        Vector3 spawnPosition = m_GoblinSpawnPosition + Vector2.right * horizontalOffset;
+        if (!TryGetGoblinSpawnPosition(out Vector3 spawnPosition))
+        {
+            return false;
+        }
+
         GameObject spawnedObject = Instantiate(m_GoblinPrefab, spawnPosition, Quaternion.identity);
         GoblinUnit goblin = spawnedObject.GetComponent<GoblinUnit>();
         if (goblin == null)
@@ -223,6 +276,106 @@ public class GameManager : SingletonManager<GameManager>
 
         m_WaveGoblins.Add(goblin);
         m_GoblinsSpawned++;
+        return true;
+    }
+
+    private bool TryGetGoblinSpawnPosition(out Vector3 spawnPosition)
+    {
+        spawnPosition = default;
+        if (m_GoblinSpawnTilemap == null)
+        {
+            if (string.IsNullOrWhiteSpace(m_GoblinSpawnTilemapName))
+            {
+                if (!m_ReportedMissingSpawnTilemap)
+                {
+                    Debug.LogError("Goblin spawn Tilemap name cannot be empty.", this);
+                    m_ReportedMissingSpawnTilemap = true;
+                }
+
+                return false;
+            }
+
+            GameObject spawnZone = GameObject.Find(m_GoblinSpawnTilemapName);
+            if (spawnZone != null)
+            {
+                m_GoblinSpawnTilemap = spawnZone.GetComponent<Tilemap>();
+            }
+        }
+
+        if (m_GoblinSpawnTilemap == null)
+        {
+            if (!m_ReportedMissingSpawnTilemap)
+            {
+                Debug.LogError(
+                    $"Goblin spawning requires a Tilemap named '{m_GoblinSpawnTilemapName}' with painted spawn cells.",
+                    this);
+                m_ReportedMissingSpawnTilemap = true;
+            }
+
+            return false;
+        }
+
+        m_ReportedMissingSpawnTilemap = false;
+        if (m_GoblinSpawnCells.Count == 0)
+        {
+            BoundsInt cellBounds = m_GoblinSpawnTilemap.cellBounds;
+            for (int x = cellBounds.xMin; x < cellBounds.xMax; x++)
+            {
+                for (int y = cellBounds.yMin; y < cellBounds.yMax; y++)
+                {
+                    for (int z = cellBounds.zMin; z < cellBounds.zMax; z++)
+                    {
+                        Vector3Int cell = new(x, y, z);
+                        if (m_GoblinSpawnTilemap.HasTile(cell))
+                        {
+                            m_GoblinSpawnCells.Add(cell);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (m_GoblinSpawnCells.Count == 0)
+        {
+            if (!m_ReportedEmptySpawnTilemap)
+            {
+                Debug.LogError(
+                    $"Goblin spawn Tilemap '{m_GoblinSpawnTilemap.name}' has no painted cells.",
+                    m_GoblinSpawnTilemap);
+                m_ReportedEmptySpawnTilemap = true;
+            }
+
+            return false;
+        }
+
+        m_ReportedEmptySpawnTilemap = false;
+        var availableCells = new List<Vector3Int>();
+        foreach (Vector3Int cell in m_GoblinSpawnCells)
+        {
+            Vector3 cellPosition = m_GoblinSpawnTilemap.GetCellCenterWorld(cell);
+            bool isOccupied = false;
+            foreach (GoblinUnit goblin in m_WaveGoblins)
+            {
+                if (goblin != null &&
+                    Vector2.Distance(goblin.transform.position, cellPosition) < 0.75f)
+                {
+                    isOccupied = true;
+                    break;
+                }
+            }
+
+            if (!isOccupied)
+            {
+                availableCells.Add(cell);
+            }
+        }
+
+        List<Vector3Int> spawnChoices = availableCells.Count > 0
+            ? availableCells
+            : m_GoblinSpawnCells;
+        Vector3Int selectedCell = spawnChoices[Random.Range(0, spawnChoices.Count)];
+        spawnPosition = m_GoblinSpawnTilemap.GetCellCenterWorld(selectedCell);
+        spawnPosition.z = 0f;
         return true;
     }
 
@@ -514,13 +667,17 @@ public class GameManager : SingletonManager<GameManager>
         m_IsGameOver = true;
         m_GameResult = result;
         Time.timeScale = 0f;
+        m_IsTrackingClick = false;
+        m_IsBoxSelecting = false;
         CancelBuildPlacement();
-        m_ActionBar?.Show(null);
+        m_ActionBar?.Show((Unit)null);
     }
 
     // Displays the countdown and wave HUD at the top, then the final result when the game ends.
     private void OnGUI()
     {
+        DrawSelectionBox();
+
         int minutes = Mathf.FloorToInt(m_TimeRemaining / 60f);
         int seconds = Mathf.FloorToInt(m_TimeRemaining % 60f);
         GUI.Box(
@@ -558,6 +715,30 @@ public class GameManager : SingletonManager<GameManager>
             Time.timeScale = 1f;
             SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
         }
+    }
+
+    private void DrawSelectionBox()
+    {
+        if (!m_IsBoxSelecting)
+        {
+            return;
+        }
+
+        Rect selectionRect = GetScreenRect(m_InitialTouchPosition, m_SelectionEndPosition);
+        selectionRect.y = Screen.height - selectionRect.y - selectionRect.height;
+        Color originalColor = GUI.color;
+        GUI.color = new Color(0.25f, 0.8f, 1f, 0.2f);
+        GUI.DrawTexture(selectionRect, Texture2D.whiteTexture);
+        GUI.color = new Color(0.35f, 0.85f, 1f, 0.9f);
+        GUI.Box(selectionRect, GUIContent.none);
+        GUI.color = originalColor;
+    }
+
+    private static Rect GetScreenRect(Vector2 firstPoint, Vector2 secondPoint)
+    {
+        Vector2 topLeft = Vector2.Min(firstPoint, secondPoint);
+        Vector2 bottomRight = Vector2.Max(firstPoint, secondPoint);
+        return Rect.MinMaxRect(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y);
     }
 
     // Draws sample-scene test buttons for resources, manual spawning, and pause controls.
@@ -648,11 +829,10 @@ public class GameManager : SingletonManager<GameManager>
 
         if (m_PendingBuildAction != null)
         {
-            if (HasClickedOnUnit(colliders, out var clickedUnit))
+            if (HasClickedOnUnit(colliders, out var buildClickedUnit))
             {
                 CancelBuildPlacement();
-                ActiveUnit = clickedUnit;
-                m_ActionBar?.Show(ActiveUnit);
+                SetSelection(buildClickedUnit);
                 return;
             }
 
@@ -682,39 +862,163 @@ public class GameManager : SingletonManager<GameManager>
             return;
         }
 
-        if (ActiveUnit is WorkerUnit activeWorker &&
+        if (HasClickedOnUnit(colliders, out var clickedUnit))
+        {
+            SetSelection(clickedUnit);
+            return;
+        }
+
+        if (HasSelectedWorkers() &&
             TryFindSheepResource(colliders, out var sheep))
         {
-            activeWorker.StartGathering(sheep);
-        }
-        else if (HasClickedOnUnit(colliders, out var unit))
-        {
-            ActiveUnit = unit;
-            if (m_ActionBar != null)
+            foreach (Unit selectedUnit in m_SelectedUnits)
             {
-                m_ActionBar.Show(ActiveUnit);
-            }
-        }
-        else if (ActiveUnit is WorkerUnit worker &&
-                 TryFindResourceNode(colliders, out var resourceNode))
-        {
-            worker.StartGathering(resourceNode);
-        }
-        else if (ActiveUnit is WorkerUnit movingWorker)
-        {
-            movingWorker.MoveAfterDeliveringResources(worldPoint);
-            ShowPointToClick(worldPoint);
-        }
-        else if (ActiveUnit != null)
-        {
-            if (ActiveUnit is HumanoidUnit humanoid)
-            {
-                humanoid.CancelAutoAttack();
+                if (selectedUnit is WorkerUnit worker)
+                {
+                    worker.StartGathering(sheep);
+                }
             }
 
-            ActiveUnit.MoveTo(worldPoint);
+            return;
+        }
+
+        if (HasSelectedWorkers() &&
+            TryFindResourceNode(colliders, out var resourceNode))
+        {
+            foreach (Unit selectedUnit in m_SelectedUnits)
+            {
+                if (selectedUnit is WorkerUnit worker)
+                {
+                    worker.StartGathering(resourceNode);
+                }
+            }
+
+            return;
+        }
+
+        if (m_SelectedUnits.Count > 0)
+        {
+            IssueMoveCommand(worldPoint);
             ShowPointToClick(worldPoint);
         }
+    }
+
+    private bool HasSelectedWorkers()
+    {
+        foreach (Unit selectedUnit in m_SelectedUnits)
+        {
+            if (selectedUnit is WorkerUnit)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void IssueMoveCommand(Vector3 destination)
+    {
+        int unitCount = m_SelectedUnits.Count;
+        int columns = Mathf.CeilToInt(Mathf.Sqrt(unitCount));
+        int rows = Mathf.CeilToInt(unitCount / (float)columns);
+        for (int i = 0; i < unitCount; i++)
+        {
+            Unit unit = m_SelectedUnits[i];
+            if (unit == null)
+            {
+                continue;
+            }
+
+            float offsetX = (i % columns - (columns - 1) * 0.5f) * 1.25f;
+            float offsetY = (i / columns - (rows - 1) * 0.5f) * 1.25f;
+            Vector3 unitDestination = destination + new Vector3(offsetX, offsetY, 0f);
+
+            if (unit is WorkerUnit worker)
+            {
+                worker.MoveAfterDeliveringResources(unitDestination);
+            }
+            else
+            {
+                if (unit is HumanoidUnit humanoid)
+                {
+                    humanoid.CancelAutoAttack();
+                }
+
+                unit.MoveTo(unitDestination);
+            }
+        }
+    }
+
+    private void SelectUnitsInScreenRect(Vector2 firstPoint, Vector2 secondPoint)
+    {
+        if (Camera.main == null)
+        {
+            return;
+        }
+
+        Rect selectionRect = GetScreenRect(firstPoint, secondPoint);
+        var unitsInRect = new List<Unit>();
+        foreach (Unit unit in FindObjectsByType<Unit>())
+        {
+            if (unit == null || unit.Team != UnitTeam.Player)
+            {
+                continue;
+            }
+
+            Vector3 screenPosition = Camera.main.WorldToScreenPoint(unit.transform.position);
+            if (screenPosition.z >= 0f && selectionRect.Contains(screenPosition))
+            {
+                unitsInRect.Add(unit);
+            }
+        }
+
+        unitsInRect.Sort((left, right) =>
+        {
+            float leftDistance = ((Vector2)Camera.main.WorldToScreenPoint(left.transform.position) - firstPoint).sqrMagnitude;
+            float rightDistance = ((Vector2)Camera.main.WorldToScreenPoint(right.transform.position) - firstPoint).sqrMagnitude;
+            return leftDistance.CompareTo(rightDistance);
+        });
+        SetSelection(unitsInRect);
+    }
+
+    private void SetSelection(Unit unit)
+    {
+        if (unit == null)
+        {
+            SetSelection((IReadOnlyList<Unit>)null);
+            return;
+        }
+
+        SetSelection(new[] { unit });
+    }
+
+    private void SetSelection(IReadOnlyList<Unit> units)
+    {
+        foreach (Unit previousUnit in m_SelectedUnits)
+        {
+            if (previousUnit != null)
+            {
+                previousUnit.SetSelected(false);
+            }
+        }
+
+        m_SelectedUnits.Clear();
+        if (units != null)
+        {
+            foreach (Unit unit in units)
+            {
+                if (unit == null || unit.Team != UnitTeam.Player || m_SelectedUnits.Contains(unit))
+                {
+                    continue;
+                }
+
+                m_SelectedUnits.Add(unit);
+                unit.SetSelected(true);
+            }
+        }
+
+        ActiveUnit = m_SelectedUnits.Count > 0 ? m_SelectedUnits[0] : null;
+        m_ActionBar?.Show(m_SelectedUnits);
     }
 
     // Finds a tree resource node on the clicked collider or one of its parents.
