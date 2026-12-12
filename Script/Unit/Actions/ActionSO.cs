@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Events;
 
@@ -31,5 +32,17 @@ public class UnitActionSO : ScriptableObject
         }
 
         m_OnExecute.Invoke(unit);
+    }
+
+    // Runs a shared action once for the first selected unit by default.
+    public virtual void ExecuteForSelection(IReadOnlyList<Unit> units)
+    {
+        if (units == null || units.Count == 0)
+        {
+            Debug.LogError($"Cannot execute action '{m_DisplayName}' without selected units.", this);
+            return;
+        }
+
+        Execute(units[0]);
     }
 }

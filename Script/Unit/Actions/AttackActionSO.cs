@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 [CreateAssetMenu(fileName = "AttackAction", menuName = "Units/Actions/Attack")]
@@ -33,5 +34,31 @@ public class AttackActionSO : UnitActionSO
             m_Damage,
             m_AttackInterval,
             m_AttackTrigger);
+    }
+
+    public override void ExecuteForSelection(IReadOnlyList<Unit> units)
+    {
+        if (units == null || units.Count == 0)
+        {
+            Debug.LogError($"Cannot execute attack action '{DisplayName}' without selected units.", this);
+            return;
+        }
+
+        bool foundHumanoid = false;
+        foreach (Unit unit in units)
+        {
+            if (unit is not HumanoidUnit)
+            {
+                continue;
+            }
+
+            Execute(unit);
+            foundHumanoid = true;
+        }
+
+        if (!foundHumanoid)
+        {
+            Debug.LogError($"No selected HumanoidUnit can use attack action '{DisplayName}'.", this);
+        }
     }
 }

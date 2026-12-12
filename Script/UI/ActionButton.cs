@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.Events;
@@ -10,6 +12,7 @@ public class ActionButton : MonoBehaviour
     private UnityAction m_ClickListener;
     private IResourceCostAction m_CostAction;
     private Unit m_ActionUnit;
+    private Unit[] m_ActionUnits = Array.Empty<Unit>();
     private GameObject m_ResourceCostBadge;
     private Image m_ResourceCostIcon;
     private Text m_ResourceCostText;
@@ -17,6 +20,11 @@ public class ActionButton : MonoBehaviour
 
     // Assigns the action icon and replaces the previous click callback.
     public void Initialize(UnitActionSO action, Unit unit)
+    {
+        Initialize(action, unit == null ? null : new[] { unit });
+    }
+
+    public void Initialize(UnitActionSO action, IReadOnlyList<Unit> units)
     {
         m_Button = GetComponent<Button>();
         m_Icon = FindIcon();
@@ -27,9 +35,9 @@ public class ActionButton : MonoBehaviour
             m_ClickListener = null;
         }
 
-        if (action == null || unit == null)
+        if (action == null || units == null || units.Count == 0 || units[0] == null)
         {
-            Debug.LogError("ActionButton cannot initialize without an action and a selected unit.", this);
+            Debug.LogError("ActionButton cannot initialize without an action and selected units.", this);
             Hide();
             return;
         }
@@ -52,18 +60,24 @@ public class ActionButton : MonoBehaviour
         m_IconColor = Color.white;
         m_Icon.color = m_IconColor;
         m_CostAction = action as IResourceCostAction;
-        m_ActionUnit = unit;
+        m_ActionUnits = new Unit[units.Count];
+        for (int i = 0; i < units.Count; i++)
+        {
+            m_ActionUnits[i] = units[i];
+        }
+
+        m_ActionUnit = m_ActionUnits[0];
         m_Button.interactable = true;
         ConfigureResourceCostBadge();
         m_ClickListener = () =>
         {
-            if (action == null || unit == null || !isActiveAndEnabled)
+            if (action == null || m_ActionUnits.Length == 0 || !isActiveAndEnabled)
             {
                 Hide();
                 return;
             }
 
-            action.Execute(unit);
+            action.ExecuteForSelection(m_ActionUnits);
         };
         m_Button.onClick.AddListener(m_ClickListener);
         gameObject.SetActive(true);
@@ -115,6 +129,7 @@ public class ActionButton : MonoBehaviour
 
         m_CostAction = null;
         m_ActionUnit = null;
+        m_ActionUnits = Array.Empty<Unit>();
         gameObject.SetActive(false);
     }
 

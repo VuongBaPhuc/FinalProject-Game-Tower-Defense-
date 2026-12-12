@@ -1,20 +1,26 @@
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.Tilemaps;
 
 // Provides mouse and touch panning and zooming for the orthographic game camera.
 public class CameraController2D : MonoBehaviour
 {
     [SerializeField, Min(1f)] private float m_MinZoom = 3f;
-    [SerializeField, Min(1f)] private float m_MaxZoom = 12f;
+    [SerializeField, Min(1f)] private float m_StartingZoom = 6f;
+    [SerializeField, Min(1f)] private float m_MaxZoom = 24f;
     [SerializeField, Min(0.01f)] private float m_MouseZoomSpeed = 1f;
     [SerializeField, Min(0.001f)] private float m_PinchZoomSpeed = 0.01f;
+    [SerializeField] private Tilemap m_BoundsTilemap;
+    [SerializeField] private string m_BoundsTilemapName = "Ground";
+
+    private const float BoundsZoomAllowance = 1.1f;
 
     private Camera m_Camera;
+    private Bounds m_WorldBounds;
+    private bool m_HasWorldBounds;
     private bool m_IsPanning;
     private int m_PanButton;
     private Vector2 m_PreviousPointerPosition;
-    private Vector2 m_LeftDragStartPosition;
-    private bool m_IsLeftButtonDown;
     private Vector2 m_TouchStartPosition;
     private float m_PreviousPinchDistance;
 
@@ -25,13 +31,29 @@ public class CameraController2D : MonoBehaviour
         {
             Debug.LogError("CameraController2D must be attached to a Camera.", this);
             enabled = false;
+            return;
         }
+
+        m_Camera.orthographicSize = Mathf.Max(m_Camera.orthographicSize, m_StartingZoom);
+        FindBoundsTilemap();
+        ConstrainZoomToBounds();
+        ClampCameraToBounds();
     }
 
     private void Update()
     {
-        HandleTouchInput();
-        HandleMouseInput();
+        if (Input.touchCount > 0)
+        {
+            HandleTouchInput();
+        }
+        else
+        {
+            m_PreviousPinchDistance = 0f;
+            HandleMouseInput();
+        }
+
+        ConstrainZoomToBounds();
+        ClampCameraToBounds();
     }
 
     private void HandleMouseInput()
@@ -39,37 +61,6 @@ public class CameraController2D : MonoBehaviour
         if (Input.mouseScrollDelta.y != 0f && !IsPointerOverUI(-1))
         {
             SetZoom(m_Camera.orthographicSize - Input.mouseScrollDelta.y * m_MouseZoomSpeed);
-        }
-
-        if (Input.GetMouseButtonDown(0))
-        {
-            m_LeftDragStartPosition = Input.mousePosition;
-            m_PreviousPointerPosition = Input.mousePosition;
-            m_IsLeftButtonDown = !IsPointerOverUI(-1);
-        }
-
-        if (m_IsLeftButtonDown && Input.GetMouseButton(0))
-        {
-            Vector2 leftDragPosition = Input.mousePosition;
-            if (!m_IsPanning &&
-                Vector2.Distance(m_LeftDragStartPosition, leftDragPosition) >= 10f)
-            {
-                m_IsPanning = true;
-            }
-
-            if (m_IsPanning)
-            {
-                Vector3 leftDragPreviousWorldPosition = ScreenToWorld(m_PreviousPointerPosition);
-                Vector3 leftDragCurrentWorldPosition = ScreenToWorld(leftDragPosition);
-                transform.position += leftDragPreviousWorldPosition - leftDragCurrentWorldPosition;
-                m_PreviousPointerPosition = leftDragPosition;
-            }
-        }
-
-        if (Input.GetMouseButtonUp(0))
-        {
-            m_IsLeftButtonDown = false;
-            m_IsPanning = false;
         }
 
         if (Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2))
@@ -152,7 +143,102 @@ public class CameraController2D : MonoBehaviour
 
     private void SetZoom(float zoom)
     {
-        m_Camera.orthographicSize = Mathf.Clamp(zoom, m_MinZoom, m_MaxZoom);
+        float maxZoom = GetEffectiveMaxZoom();
+        float minZoom = Mathf.Min(m_MinZoom, maxZoom);
+        m_Camera.orthographicSize = Mathf.Clamp(zoom, minZoom, maxZoom);
+    }
+
+    private void FindBoundsTilemap()
+    {
+        if (m_BoundsTilemap == null)
+        {
+            foreach (Tilemap tilemap in FindObjectsByType<Tilemap>())
+            {
+                if (tilemap.name == m_BoundsTilemapName)
+                {
+                    m_BoundsTilemap = tilemap;
+                    break;
+                }
+            }
+        }
+
+        if (m_BoundsTilemap == null)
+        {
+            Debug.LogError(
+                $"Camera bounds require a Tilemap named '{m_BoundsTilemapName}'.",
+                this);
+            return;
+        }
+
+        BoundsInt cells = m_BoundsTilemap.cellBounds;
+        if (cells.size.x <= 0 || cells.size.y <= 0)
+        {
+            Debug.LogError($"Camera bounds Tilemap '{m_BoundsTilemap.name}' has no painted cells.", this);
+            return;
+        }
+
+        Vector3Int bottomLeftCell = new(cells.xMin, cells.yMin, cells.zMin);
+        Vector3Int bottomRightCell = new(cells.xMax, cells.yMin, cells.zMin);
+        Vector3Int topLeftCell = new(cells.xMin, cells.yMax, cells.zMin);
+        Vector3Int topRightCell = new(cells.xMax, cells.yMax, cells.zMin);
+        Vector3 bottomLeft = m_BoundsTilemap.CellToWorld(bottomLeftCell);
+        m_WorldBounds = new Bounds(bottomLeft, Vector3.zero);
+        m_WorldBounds.Encapsulate(m_BoundsTilemap.CellToWorld(bottomRightCell));
+        m_WorldBounds.Encapsulate(m_BoundsTilemap.CellToWorld(topLeftCell));
+        m_WorldBounds.Encapsulate(m_BoundsTilemap.CellToWorld(topRightCell));
+        m_HasWorldBounds = true;
+    }
+
+    private float GetEffectiveMaxZoom()
+    {
+        if (!m_HasWorldBounds)
+        {
+            return m_MaxZoom;
+        }
+
+        float maxZoomForHeight = m_WorldBounds.size.y * 0.5f * BoundsZoomAllowance;
+        float maxZoomForWidth = m_WorldBounds.size.x / (2f * m_Camera.aspect) * BoundsZoomAllowance;
+        return Mathf.Max(0.01f, Mathf.Min(m_MaxZoom, maxZoomForHeight, maxZoomForWidth));
+    }
+
+    private void ConstrainZoomToBounds()
+    {
+        if (!m_Camera.orthographic)
+        {
+            return;
+        }
+
+        float maxZoom = GetEffectiveMaxZoom();
+        float minZoom = Mathf.Min(m_MinZoom, maxZoom);
+        m_Camera.orthographicSize = Mathf.Clamp(m_Camera.orthographicSize, minZoom, maxZoom);
+    }
+
+    private void ClampCameraToBounds()
+    {
+        if (!m_HasWorldBounds || !m_Camera.orthographic)
+        {
+            return;
+        }
+
+        float halfHeight = m_Camera.orthographicSize;
+        float halfWidth = halfHeight * m_Camera.aspect;
+        Vector3 position = transform.position;
+        position.x = ClampAxis(
+            position.x,
+            m_WorldBounds.min.x + halfWidth,
+            m_WorldBounds.max.x - halfWidth,
+            m_WorldBounds.center.x);
+        position.y = ClampAxis(
+            position.y,
+            m_WorldBounds.min.y + halfHeight,
+            m_WorldBounds.max.y - halfHeight,
+            m_WorldBounds.center.y);
+        transform.position = position;
+    }
+
+    private static float ClampAxis(float value, float minimum, float maximum, float center)
+    {
+        return minimum > maximum ? center : Mathf.Clamp(value, minimum, maximum);
     }
 
     private Vector3 ScreenToWorld(Vector2 screenPosition)
